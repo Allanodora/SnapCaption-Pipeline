@@ -248,7 +248,7 @@ def run_download(
     return result
 
 
-def run_clip(run_dir: Path, log_cb=print) -> dict:
+def run_clip(run_dir: Path, log_cb=print, input_video: str = None) -> dict:
     """CLIP: Assemble clips into structured video"""
     log_cb("\n=== STAGE 4: CLIP ===")
     log_cb("Assembling video from clips...")
@@ -256,19 +256,32 @@ def run_clip(run_dir: Path, log_cb=print) -> dict:
     download_dir = run_dir / "stage_3_download"
     clip_output = run_dir / "stage_4_clip.mp4"
 
+    # Check for input_video passed directly (upload/hybrid mode)
+    if input_video and Path(input_video).exists():
+        log_cb(f"Using provided input video: {input_video}")
+        shutil.copy(input_video, clip_output)
+        result = {
+            "source": "input_video",
+            "output": str(clip_output),
+            "clip_count": 1,
+            "timestamp": datetime.now().isoformat(),
+        }
+        (run_dir / "stage_4_clip.json").write_text(json.dumps(result, indent=2))
+        log_cb(f"CLIP complete: copied input video")
+        return result
+
+    # Check for raw_video from DOWNLOAD stage
     clips = list(download_dir.glob("*.mp4")) if download_dir.exists() else []
 
     if not clips:
         stage_3_json = run_dir / "stage_3_download.json"
         if stage_3_json.exists():
-            import json
-
             dl_data = json.loads(stage_3_json.read_text())
             if dl_data.get("source") == "raw_video":
-                input_video = dl_data.get("input_video")
-                if input_video and Path(input_video).exists():
-                    log_cb(f"Using raw video: {input_video}")
-                    shutil.copy(input_video, clip_output)
+                input_from_download = dl_data.get("input_video")
+                if input_from_download and Path(input_from_download).exists():
+                    log_cb(f"Using raw video from DOWNLOAD: {input_from_download}")
+                    shutil.copy(input_from_download, clip_output)
                     result = {
                         "source": "raw_video",
                         "output": str(clip_output),
@@ -278,6 +291,7 @@ def run_clip(run_dir: Path, log_cb=print) -> dict:
                     (run_dir / "stage_4_clip.json").write_text(
                         json.dumps(result, indent=2)
                     )
+                    log_cb(f"CLIP complete: copied from download")
                     return result
 
         log_cb("No clips found. Creating placeholder.")
@@ -376,7 +390,11 @@ def run_post(run_dir: Path, log_cb=print) -> dict:
 
 
 def run_full_pipeline(
-    start_stage: int = 1, end_stage: int = 7, mode: str = "5s", input_video: str = None
+    start_stage: int = 1,
+    end_stage: int = 7,
+    mode: str = "5s",
+    input_video: str = None,
+    pipeline_mode: str = "scrape",
 ):
     """Run the full pipeline from start_stage to end_stage"""
     runner = PipelineRunner()
@@ -385,13 +403,24 @@ def run_full_pipeline(
     def log(msg):
         print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
 
+    # Determine which stages to run based on pipeline_mode
+    if pipeline_mode == "upload":
+        # Upload mode: skip early stages (1-3), start at CLIP (4)
+        start_stage = 4
+        log("Pipeline mode: UPLOAD (skip WATCH/SELECT/DOWNLOAD)")
+    elif pipeline_mode == "hybrid":
+        # Hybrid: run all but use input_video if provided
+        log("Pipeline mode: HYBRID (full pipeline with optional override)")
+    else:
+        log("Pipeline mode: SCRAPE (full automation)")
+
     input_source = "raw_video" if input_video else "manual"
 
     stages = [
         (1, "WATCH", lambda: run_watch(run_dir, log)),
         (2, "SELECT", lambda: run_select(run_dir, log)),
         (3, "DOWNLOAD", lambda: run_download(run_dir, input_source, input_video, log)),
-        (4, "CLIP", lambda: run_clip(run_dir, log)),
+        (4, "CLIP", lambda: run_clip(run_dir, log, input_video)),
         (5, "CAPTION", lambda: run_caption(run_dir, mode, log)),
         (6, "RENDER", lambda: run_render(run_dir, mode, log)),
         (7, "POST", lambda: run_post(run_dir, log)),
@@ -426,6 +455,12 @@ def main():
     )
     parser.add_argument(
         "--mode", default="5s", choices=["5s", "10s", "full"], help="Caption mode"
+    )
+    parser.add_argument(
+        "--pipeline-mode",
+        default="scrape",
+        choices=["scrape", "upload", "hybrid"],
+        help="Pipeline mode: scrape (full), upload (skip early), hybrid (full + override)",
     )
     parser.add_argument(
         "--input-video", default=None, help="Path to input video file for CLIP stage"
@@ -466,7 +501,9 @@ def main():
         runner.use(int(stage), Path(filepath))
         return
 
-    run_full_pipeline(args.start, args.end, args.mode, args.input_video)
+    run_full_pipeline(
+        args.start, args.end, args.mode, args.input_video, args.pipeline_mode
+    )
 
 
 if __name__ == "__main__":
