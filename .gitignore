@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+runs/
+*.mp4
+*.srt
+.DS_Store
